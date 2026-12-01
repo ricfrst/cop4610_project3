@@ -1,0 +1,6 @@
+# Build output (executables must not be committed)
+bin/
+obj/
+
+# FAT32 test images
+*.img
