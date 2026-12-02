@@ -18,8 +18,15 @@ typedef struct {
 static const command_t COMMANDS[] = {
 	{ "info", cmd_info },
 	{ "exit", cmd_exit },
-	{ "cd",   cmd_cd },
-	{ "ls",   cmd_ls },
+	{ "cd",    cmd_cd },
+	{ "ls",    cmd_ls },
+	{ "mkdir", cmd_mkdir },
+	{ "creat", cmd_creat },
+	{ "open",  cmd_open },
+	{ "close", cmd_close },
+	{ "lsof",  cmd_lsof },
+	{ "lseek", cmd_lseek },
+	{ "read",  cmd_read },
 };
 
 #define NUM_COMMANDS (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
@@ -31,6 +38,15 @@ bool check_arg_count(const tokenlist *tokens, size_t expected_args, const char *
 		return false;
 	}
 	return true;
+}
+
+/*
+ * Looks up name in the working directory. Returns 1 if found, 0 if not
+ * found, -1 for an invalid name or an I/O error (see dir_find).
+ */
+int find_in_cwd(shell_t *sh, const char *name, dir_entry_t *entry, long *entry_offset)
+{
+	return dir_find(&sh->fs, sh->cwd_cluster, name, entry, entry_offset);
 }
 
 /* Prints the prompt in the form [NAME_OF_IMAGE]/[PATH_IN_IMAGE]/> */
@@ -65,6 +81,7 @@ int main(int argc, char *argv[])
 
 	sh.cwd_cluster = sh.fs.bpb.BPB_RootClus;
 	sh.cwd_path[0] = '\0';
+	open_table_init(&sh.open_files);
 	sh.running = true;
 
 	while (sh.running) {

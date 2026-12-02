@@ -1,24 +1,10 @@
 /*
- * fat32.c - low-level access to a FAT32 image: boot sector parsing,
- * cluster/FAT arithmetic and directory entry traversal.
+ * fat32.c - boot sector parsing, raw image I/O, and FAT / cluster management.
  */
 #include "fat32.h"
 
-#include <ctype.h>
+#include <stdlib.h>
 #include <string.h>
-
-/* ---------- little endian decoding ---------- */
-
-static uint16_t read_le16(const uint8_t *p)
-{
-	return (uint16_t)(p[0] | (p[1] << 8));
-}
-
-static uint32_t read_le32(const uint8_t *p)
-{
-	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
 
 /* ---------- raw image I/O ---------- */
 
@@ -28,6 +14,16 @@ int fat32_read(const fat32_t *fs, long offset, void *buf, size_t len)
 	if (offset < 0 || fseek(fs->fp, offset, SEEK_SET) != 0)
 		return -1;
 	return fread(buf, 1, len, fs->fp) == len ? 0 : -1;
+}
+
+/* Writes len bytes at the given image offset and flushes them to the image. */
+int fat32_write(const fat32_t *fs, long offset, const void *buf, size_t len)
+{
+	if (offset < 0 || fseek(fs->fp, offset, SEEK_SET) != 0)
+		return -1;
+	if (fwrite(buf, 1, len, fs->fp) != len)
+		return -1;
+	return fflush(fs->fp) == 0 ? 0 : -1;
 }
 
 /* ---------- boot sector ---------- */
@@ -80,7 +76,7 @@ static bool bpb_is_valid(const bpb_t *b)
 	return b->BPB_FATSz32 != 0 && b->BPB_RootClus >= 2;
 }
 
-/* Copies the last path component of path into out (the image's display name). */
+/* Copies the last path component of path into the image's display name. */
 static void set_image_name(fat32_t *fs, const char *path)
 {
 	const char *base = path;
@@ -90,6 +86,24 @@ static void set_image_name(fat32_t *fs, const char *path)
 	}
 	strncpy(fs->image_name, base, IMAGE_NAME_LEN - 1);
 	fs->image_name[IMAGE_NAME_LEN - 1] = '\0';
+}
+
+/* Records where the FSInfo sector is, if it exists and has valid signatures. */
+static void locate_fsinfo(fat32_t *fs)
+{
+	uint8_t sig[4];
+	uint16_t sector = fs->bpb.BPB_FSInfo;
+	long offset = (long)sector * fs->bpb.BPB_BytsPerSec;
+
+	fs->fsinfo_offset = -1;
+	if (sector == 0 || sector >= fs->bpb.BPB_RsvdSecCnt)
+		return;
+	if (fat32_read(fs, offset, sig, 4) != 0 || read_le32(sig) != FSI_LEAD_SIG)
+		return;
+	if (fat32_read(fs, offset + FSI_STRUC_SIG_OFF, sig, 4) != 0 ||
+	    read_le32(sig) != FSI_STRUC_SIG)
+		return;
+	fs->fsinfo_offset = offset;
 }
 
 /*
@@ -122,7 +136,7 @@ int fat32_mount(fat32_t *fs, const char *path)
 	}
 
 	/* Region layout (spec section 3.5). RootDirSectors is 0 on FAT32. */
-	uint32_t root_dir_sectors = ((b->BPB_RootEntCnt * DIR_ENTRY_SIZE) +
+	uint32_t root_dir_sectors = ((b->BPB_RootEntCnt * 32) +
 				     (b->BPB_BytsPerSec - 1)) / b->BPB_BytsPerSec;
 	fs->fat_size = b->BPB_FATSz32;
 	fs->total_sectors = b->BPB_TotSec16 != 0 ? b->BPB_TotSec16 : b->BPB_TotSec32;
@@ -145,6 +159,7 @@ int fat32_mount(fat32_t *fs, const char *path)
 		return -1;
 	}
 
+	locate_fsinfo(fs);
 	set_image_name(fs, path);
 	return 0;
 }
@@ -163,7 +178,8 @@ void fat32_unmount(fat32_t *fs)
 /* Data clusters are numbered 2 .. cluster_count + 1. */
 bool fat32_is_valid_cluster(const fat32_t *fs, uint32_t cluster)
 {
-	return cluster >= 2 && cluster < fs->cluster_count + 2;
+	return cluster >= 2 && cluster < fs->cluster_count + 2 &&
+	       cluster < fs->fat_entry_count;
 }
 
 bool fat32_is_eoc(uint32_t fat_value)
@@ -179,6 +195,13 @@ long fat32_cluster_offset(const fat32_t *fs, uint32_t cluster)
 	return sector * fs->bpb.BPB_BytsPerSec;
 }
 
+/* Byte offset of cluster's entry inside the FAT copy number fat_index. */
+static long fat_entry_offset(const fat32_t *fs, uint32_t fat_index, uint32_t cluster)
+{
+	long sector = (long)fs->first_fat_sector + (long)fat_index * fs->fat_size;
+	return sector * fs->bpb.BPB_BytsPerSec + (long)cluster * FAT_ENTRY_SIZE;
+}
+
 /*
  * Returns the FAT entry for cluster (the next cluster in its chain), read
  * from the first FAT. Returns FAT_EOC if the entry cannot be read.
@@ -186,12 +209,33 @@ long fat32_cluster_offset(const fat32_t *fs, uint32_t cluster)
 uint32_t fat32_next_cluster(const fat32_t *fs, uint32_t cluster)
 {
 	uint8_t raw[FAT_ENTRY_SIZE];
-	long offset = (long)fs->first_fat_sector * fs->bpb.BPB_BytsPerSec +
-		      (long)cluster * FAT_ENTRY_SIZE;
 
-	if (cluster >= fs->fat_entry_count || fat32_read(fs, offset, raw, sizeof(raw)) != 0)
+	if (cluster >= fs->fat_entry_count ||
+	    fat32_read(fs, fat_entry_offset(fs, 0, cluster), raw, sizeof(raw)) != 0)
 		return FAT_EOC;
 	return read_le32(raw) & FAT_ENTRY_MASK;
+}
+
+/*
+ * Sets cluster's FAT entry to value in every FAT copy, preserving the
+ * reserved top 4 bits of the existing entry. Returns 0 on success.
+ */
+int fat32_set_next_cluster(const fat32_t *fs, uint32_t cluster, uint32_t value)
+{
+	uint8_t raw[FAT_ENTRY_SIZE];
+
+	if (cluster >= fs->fat_entry_count)
+		return -1;
+	for (uint32_t i = 0; i < fs->bpb.BPB_NumFATs; i++) {
+		long offset = fat_entry_offset(fs, i, cluster);
+		if (fat32_read(fs, offset, raw, sizeof(raw)) != 0)
+			return -1;
+		uint32_t entry = (read_le32(raw) & ~FAT_ENTRY_MASK) | (value & FAT_ENTRY_MASK);
+		write_le32(raw, entry);
+		if (fat32_write(fs, offset, raw, sizeof(raw)) != 0)
+			return -1;
+	}
+	return 0;
 }
 
 /* A ".." entry pointing at the root stores cluster 0; map that to the root. */
@@ -200,173 +244,121 @@ uint32_t fat32_resolve_dir_cluster(const fat32_t *fs, uint32_t cluster)
 	return cluster == 0 ? fs->bpb.BPB_RootClus : cluster;
 }
 
-/* ---------- directory entries ---------- */
+/* ---------- cluster allocation ---------- */
 
-static void parse_dir_entry(const uint8_t *raw, dir_entry_t *e)
+/*
+ * Adjusts the FSInfo free-cluster count by delta and, if next_free is not
+ * FSI_UNKNOWN, updates the next-free hint. Only advisory, so errors are ignored.
+ */
+static void fsinfo_update(const fat32_t *fs, int delta, uint32_t next_free)
 {
-	memcpy(e->DIR_Name, raw, SHORT_NAME_LEN);
-	e->DIR_Attr         = raw[11];
-	e->DIR_NTRes        = raw[12];
-	e->DIR_CrtTimeTenth = raw[13];
-	e->DIR_CrtTime      = read_le16(raw + 14);
-	e->DIR_CrtDate      = read_le16(raw + 16);
-	e->DIR_LstAccDate   = read_le16(raw + 18);
-	e->DIR_FstClusHI    = read_le16(raw + 20);
-	e->DIR_WrtTime      = read_le16(raw + 22);
-	e->DIR_WrtDate      = read_le16(raw + 24);
-	e->DIR_FstClusLO    = read_le16(raw + 26);
-	e->DIR_FileSize     = read_le32(raw + 28);
-}
+	uint8_t raw[4];
+	long count_off = fs->fsinfo_offset + FSI_FREE_COUNT_OFF;
 
-uint32_t dir_entry_cluster(const dir_entry_t *entry)
-{
-	return ((uint32_t)entry->DIR_FstClusHI << 16) | entry->DIR_FstClusLO;
-}
-
-bool dir_entry_is_dir(const dir_entry_t *entry)
-{
-	return (entry->DIR_Attr & ATTR_DIRECTORY) != 0;
-}
-
-/* Converts a space-padded 8.3 name into "NAME" or "NAME.EXT". */
-void dir_entry_display_name(const dir_entry_t *entry, char out[DISPLAY_NAME_LEN])
-{
-	int len = 0;
-
-	for (int i = 0; i < 8 && entry->DIR_Name[i] != ' '; i++)
-		out[len++] = (char)entry->DIR_Name[i];
-	/* 0x05 in the first byte stands for a real 0xE5 character (spec 6.1). */
-	if (len > 0 && (uint8_t)out[0] == 0x05)
-		out[0] = (char)0xE5;
-	if (entry->DIR_Name[8] != ' ') {
-		out[len++] = '.';
-		for (int i = 8; i < SHORT_NAME_LEN && entry->DIR_Name[i] != ' '; i++)
-			out[len++] = (char)entry->DIR_Name[i];
+	if (fs->fsinfo_offset < 0 || fat32_read(fs, count_off, raw, 4) != 0)
+		return;
+	uint32_t count = read_le32(raw);
+	if (count != FSI_UNKNOWN) {
+		write_le32(raw, count + (uint32_t)delta);
+		fat32_write(fs, count_off, raw, 4);
 	}
-	out[len] = '\0';
+	if (next_free != FSI_UNKNOWN) {
+		write_le32(raw, next_free);
+		fat32_write(fs, fs->fsinfo_offset + FSI_NXT_FREE_OFF, raw, 4);
+	}
 }
 
-/* Characters that may not appear in a short name (spec section 6.1). */
-static bool is_valid_short_name_char(char c)
+/* Fills a cluster with zero bytes. */
+static int zero_cluster(const fat32_t *fs, uint32_t cluster)
 {
-	return (unsigned char)c > 0x20 && strchr("\"*+,./:;<=>?[\\]|", c) == NULL;
+	uint8_t *zeros = calloc(1, fs->bytes_per_cluster);
+	if (zeros == NULL)
+		return -1;
+	int status = fat32_write(fs, fat32_cluster_offset(fs, cluster), zeros,
+				 fs->bytes_per_cluster);
+	free(zeros);
+	return status;
 }
 
 /*
- * Converts a user-supplied name such as "file" or "file.txt" into the
- * upper-case, space-padded 11-byte form stored on disk. "." and ".." are
- * accepted as-is. Returns false if the name cannot be a valid short name.
+ * Finds a free cluster, marks it as end-of-chain in the FAT and zeroes its
+ * contents. The new cluster number is stored in *cluster. Returns 0 on
+ * success, -1 if the volume is full or on an I/O error.
  */
-bool name_to_short_name(const char *name, uint8_t out[SHORT_NAME_LEN])
+int fat32_alloc_cluster(const fat32_t *fs, uint32_t *cluster)
 {
-	memset(out, ' ', SHORT_NAME_LEN);
+	uint32_t last = fs->cluster_count + 1;
 
-	if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0) {
-		memcpy(out, name, strlen(name));
-		return true;
+	for (uint32_t c = 2; c <= last && c < fs->fat_entry_count; c++) {
+		if (fat32_next_cluster(fs, c) != FAT_FREE)
+			continue;
+		if (zero_cluster(fs, c) != 0 || fat32_set_next_cluster(fs, c, FAT_EOC) != 0)
+			return -1;
+		fsinfo_update(fs, -1, c + 1 <= last ? c + 1 : 2);
+		*cluster = c;
+		return 0;
 	}
-
-	const char *dot = strrchr(name, '.');
-	size_t base_len = dot ? (size_t)(dot - name) : strlen(name);
-	size_t ext_len = dot ? strlen(dot + 1) : 0;
-
-	if (base_len == 0 || base_len > 8 || ext_len > 3 || (dot && ext_len == 0))
-		return false;
-	for (size_t i = 0; i < base_len; i++) {
-		if (!is_valid_short_name_char(name[i]))
-			return false;
-		out[i] = (uint8_t)toupper((unsigned char)name[i]);
-	}
-	for (size_t i = 0; i < ext_len; i++) {
-		if (!is_valid_short_name_char(dot[1 + i]))
-			return false;
-		out[8 + i] = (uint8_t)toupper((unsigned char)dot[1 + i]);
-	}
-	return true;
+	return -1;
 }
 
-void dir_iter_init(dir_iter_t *it, uint32_t dir_cluster)
+/* Marks every cluster in the chain starting at first_cluster as free. */
+int fat32_free_chain(const fat32_t *fs, uint32_t first_cluster)
 {
-	it->cluster = dir_cluster;
-	it->index = 0;
-	it->hops = 0;
-	it->entry_offset = -1;
-	it->done = false;
-}
+	uint32_t cluster = first_cluster;
+	uint32_t freed = 0;
 
-/*
- * Advances to the next in-use short-name entry of the directory, following
- * the cluster chain. Free entries, long-name entries and the volume label
- * are skipped. Returns 1 when an entry was stored, 0 at the end of the
- * directory and -1 on an I/O error or corrupt chain.
- */
-int dir_iter_next(const fat32_t *fs, dir_iter_t *it, dir_entry_t *entry)
-{
-	uint32_t per_cluster = fs->bytes_per_cluster / DIR_ENTRY_SIZE;
-	uint8_t raw[DIR_ENTRY_SIZE];
-
-	while (!it->done) {
-		if (it->index >= per_cluster) {
-			uint32_t next = fat32_next_cluster(fs, it->cluster);
-			if (fat32_is_eoc(next)) {
-				it->done = true;
-				break;
-			}
-			if (!fat32_is_valid_cluster(fs, next) || ++it->hops > fs->cluster_count)
-				return -1;
-			it->cluster = next;
-			it->index = 0;
-		}
-		if (!fat32_is_valid_cluster(fs, it->cluster))
+	while (fat32_is_valid_cluster(fs, cluster) && freed <= fs->cluster_count) {
+		uint32_t next = fat32_next_cluster(fs, cluster);
+		if (fat32_set_next_cluster(fs, cluster, FAT_FREE) != 0)
 			return -1;
-
-		long offset = fat32_cluster_offset(fs, it->cluster) +
-			      (long)it->index * DIR_ENTRY_SIZE;
-		it->index++;
-		if (fat32_read(fs, offset, raw, sizeof(raw)) != 0)
-			return -1;
-
-		if (raw[0] == DIR_ENTRY_END) {
-			it->done = true;
+		freed++;
+		if (fat32_is_eoc(next))
 			break;
-		}
-		if (raw[0] == DIR_ENTRY_FREE)
-			continue;
-		if ((raw[11] & ATTR_LONG_NAME) == ATTR_LONG_NAME)
-			continue;
-		if ((raw[11] & ATTR_VOLUME_ID) != 0)
-			continue;
-
-		parse_dir_entry(raw, entry);
-		it->entry_offset = offset;
-		return 1;
+		cluster = next;
 	}
+	if (freed > 0)
+		fsinfo_update(fs, (int)freed, FSI_UNKNOWN);
 	return 0;
 }
 
+/* ---------- file data ---------- */
+
 /*
- * Looks up name in the directory starting at dir_cluster. On success the
- * entry (and, if entry_offset is non-NULL, its byte offset in the image) is
- * stored. Returns 1 if found, 0 if not found, -1 for an invalid name or an
- * I/O error.
+ * Reads up to len bytes of the cluster chain starting at first_cluster,
+ * beginning offset bytes into the chain. The caller is responsible for not
+ * reading past the file's size. Returns the number of bytes read (which is
+ * less than len if the chain ends early) or -1 on an I/O error.
  */
-int dir_find(const fat32_t *fs, uint32_t dir_cluster, const char *name,
-	     dir_entry_t *entry, long *entry_offset)
+long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
+		     void *buf, size_t len)
 {
-	uint8_t target[SHORT_NAME_LEN];
-	dir_iter_t it;
-	int status;
+	uint8_t *out = buf;
+	uint32_t cluster = first_cluster;
+	uint32_t hops = 0;
+	size_t done = 0;
 
-	if (!name_to_short_name(name, target))
-		return -1;
-
-	dir_iter_init(&it, dir_cluster);
-	while ((status = dir_iter_next(fs, &it, entry)) == 1) {
-		if (memcmp(entry->DIR_Name, target, SHORT_NAME_LEN) == 0) {
-			if (entry_offset != NULL)
-				*entry_offset = it.entry_offset;
-			return 1;
-		}
+	/* Skip whole clusters until the one that contains offset. */
+	while (offset >= fs->bytes_per_cluster) {
+		if (!fat32_is_valid_cluster(fs, cluster))
+			return 0;
+		cluster = fat32_next_cluster(fs, cluster);
+		offset -= fs->bytes_per_cluster;
+		if (++hops > fs->cluster_count)
+			return -1;
 	}
-	return status;
+
+	while (done < len && fat32_is_valid_cluster(fs, cluster)) {
+		size_t chunk = fs->bytes_per_cluster - offset;
+		if (chunk > len - done)
+			chunk = len - done;
+		if (fat32_read(fs, fat32_cluster_offset(fs, cluster) + offset,
+			       out + done, chunk) != 0)
+			return -1;
+		done += chunk;
+		offset = 0;
+		cluster = fat32_next_cluster(fs, cluster);
+		if (++hops > fs->cluster_count)
+			return -1;
+	}
+	return (long)done;
 }

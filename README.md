@@ -1,7 +1,7 @@
 # FAT32 File System Utility
 
 A user-space, shell-like utility written in C that mounts a FAT32 file system image and lets
-the user inspect and navigate it without corrupting it. The image path is passed as the first
+the user inspect, navigate, create and read files in it without corrupting it. The image path is passed as the first
 command-line argument, and the shell prompt shows the image name and the current path inside it:
 
 ```
@@ -31,14 +31,19 @@ Group number: 12
 - **Status**: Complete
 
 ### Part 3: Create
-- **Responsibilities**: `mkdir` and `creat`.
+- **Responsibilities**: Encode and write new short-name directory entries, find a free slot in
+  a directory (extending it with a new cluster when it is full), allocate and zero clusters
+  while keeping every FAT copy and the FSInfo free count in sync, and implement `mkdir`
+  (including the new directory's `.` and `..` entries) and `creat`.
 - **Assigned to**: Ricardo Furst, Kyan Carrigan
-- **Status**: Not started
+- **Status**: Complete
 
 ### Part 4: Read
-- **Responsibilities**: `open`, `close`, `lsof`, `lseek`, and `read`.
+- **Responsibilities**: Maintain the open-file table (up to 10 files with mode, offset and
+  path), read file data by following its cluster chain, and implement `open`, `close`,
+  `lsof`, `lseek`, and `read`.
 - **Assigned to**: Ricardo Furst, Kyan Carrigan
-- **Status**: Not started
+- **Status**: Complete
 
 ### Part 5: Update
 - **Responsibilities**: `write` and `mv`.
@@ -58,15 +63,22 @@ Group number: 12
 ```
 .
 ├── include/
-│   ├── fat32.h      # On-disk FAT32 structures (BPB, directory entry) and low-level API
+│   ├── directory.h  # Directory entry structure and directory API
+│   ├── fat32.h      # BPB structure, mounted-image state, FAT/cluster API
 │   ├── lexer.h      # Input reading / tokenizing (starter code)
+│   ├── open_files.h # Open-file table structure and API
 │   └── shell.h      # Shell state and command handler prototypes
 ├── src/
-│   ├── fat32.c      # Mounting, BPB parsing, cluster/FAT math, directory iteration & lookup
+│   ├── create.c     # Part 3 commands: mkdir, creat
+│   ├── directory.c  # Entry encode/decode, name conversion, iteration, lookup, adding entries
+│   ├── fat32.c      # Mounting, BPB parsing, image I/O, FAT reads/writes, cluster allocation,
+│   │                #   reading file data along a cluster chain
 │   ├── lexer.c      # Input reading / tokenizing (starter code, demo main removed)
 │   ├── main.c       # Entry point: mounts the image, prompt loop, command dispatch
 │   ├── mount.c      # Part 1 commands: info, exit
-│   └── navigate.c   # Part 2 commands: cd, ls
+│   ├── navigate.c   # Part 2 commands: cd, ls
+│   ├── open_files.c # Open-file table: add, find, remove, mode parsing
+│   └── read.c       # Part 4 commands: open, close, lsof, lseek, read
 ├── .gitignore
 ├── Makefile
 └── README.md
@@ -86,9 +98,10 @@ This compiles every file in `src/` into `obj/` and links the executable `bin/fil
 `make clean` removes the object files and the executable.
 
 ### Execution
-First extract the provided image (only needed once):
+First extract the provided image (only needed once). Commands write to the image
+permanently, so keep the archive around to get a fresh copy:
 ```bash
-tar -xzf fat32.img.tar.gz
+tar -xzf resources/fat32.img.tar.gz
 ```
 Then run the shell with the image path as its only argument:
 ```bash
@@ -102,6 +115,13 @@ Then run the shell with the image path as its only argument:
 | `exit` | Closes the image, frees resources, and quits (end of input / Ctrl-D does the same). |
 | `cd [DIRNAME]` | Changes the working directory. Supports `.` and `..`. Errors if `DIRNAME` does not exist or is not a directory. |
 | `ls` | Lists every entry in the working directory, one per line, including `.` and `..`. |
+| `mkdir [DIRNAME]` | Creates a directory (with `.` and `..`) in the working directory. Errors if the name exists or is invalid. |
+| `creat [FILENAME]` | Creates an empty 0-byte file in the working directory. Errors if the name exists or is invalid. |
+| `open [FILENAME] [FLAGS]` | Opens a file in the working directory with `-r`, `-w`, `-rw` or `-wr`, at offset 0. Errors if it is already open, does not exist, is a directory, the mode is invalid, or 10 files are already open. |
+| `close [FILENAME]` | Closes a file in the working directory. Errors if it does not exist or is not open. |
+| `lsof` | Lists the index, name, mode, offset and path of every open file, or says none are open. |
+| `lseek [FILENAME] [OFFSET]` | Sets an open file's offset. Errors if the file is not open, does not exist, or `OFFSET` is past the end of the file. |
+| `read [FILENAME] [SIZE]` | Prints up to `SIZE` bytes from the file's offset (stopping at end of file) and advances the offset. Errors if the file does not exist, is a directory, or is not open for reading. |
 
 Example session:
 ```
@@ -120,11 +140,21 @@ BLUE1
 fat32.img/BLUE/> cd HELLO
 Error: directory 'HELLO' does not exist
 fat32.img/BLUE/> cd ..
+fat32.img/> mkdir NEWDIR
+fat32.img/> creat NEWFILE
+fat32.img/> open HELLO -r
+fat32.img/> lseek HELLO 3
+fat32.img/> read HELLO 5
+there
+fat32.img/> lsof
+INDEX  NAME         MODE  OFFSET     PATH
+0      HELLO        -r    8          /
+fat32.img/> close HELLO
 fat32.img/> exit
 ```
 
 ## Bugs
-- No known bugs in Parts 1 and 2.
+- No known bugs in Parts 1 through 4.
 
 ## Extra Credit
 - None attempted yet.
@@ -140,5 +170,17 @@ fat32.img/> exit
   `BPB_RootClus`.
 - Cluster-chain walks are bounded by the number of data clusters, so a corrupt FAT with a loop
   produces an error instead of hanging.
+- New clusters are found by scanning the FAT for a free entry. Every FAT copy is updated, the
+  cluster is zeroed before use, and the FSInfo free-cluster count / next-free hint are kept
+  accurate so tools like `fsck.fat` see a consistent image.
+- New entries reuse the first deleted or unused slot in the directory; if the directory is
+  full it is extended with a new cluster linked onto the end of its chain.
+- New entries get the current date and time as their creation/modification timestamps.
+- `creat` makes a file with first cluster 0 and size 0; a cluster is only given to it once data
+  is written.
+- Open files are identified by the location of their directory entry, so two files with the
+  same name in different directories can both be open. `close`, `lseek` and `read` only act on
+  files in the current working directory, as the spec requires.
+- The `read` output is followed by a newline so the next prompt starts on its own line.
 - Each command validates its argument count and prints an error (leaving the image untouched)
   when the count is wrong.
