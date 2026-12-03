@@ -56,6 +56,16 @@ void open_table_remove(open_file_t *file)
 	file->in_use = false;
 }
 
+/* Returns true if any open file is in the directory starting at dir_cluster. */
+bool open_table_has_dir(const open_table_t *table, uint32_t dir_cluster)
+{
+	for (int i = 0; i < MAX_OPEN_FILES; i++) {
+		if (table->files[i].in_use && table->files[i].dir_cluster == dir_cluster)
+			return true;
+	}
+	return false;
+}
+
 int open_table_count(const open_table_t *table)
 {
 	int count = 0;

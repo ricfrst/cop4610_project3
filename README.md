@@ -1,7 +1,8 @@
 # FAT32 File System Utility
 
 A user-space, shell-like utility written in C that mounts a FAT32 file system image and lets
-the user inspect, navigate, create, read, write and move files in it without corrupting it.
+the user inspect, navigate, create, read, write, move and delete files in it without
+corrupting it.
 The image path is passed as the first command-line argument, and the shell prompt shows the
 image name and the current path inside it:
 
@@ -56,9 +57,10 @@ Group number: 12
 - **Status**: Complete
 
 ### Part 6: Delete
-- **Responsibilities**: `rm` and `rmdir`.
+- **Responsibilities**: Implement `rm` and `rmdir`: free the cluster chain of the removed
+  file or directory and delete its directory entry along with any long-name entries.
 - **Assigned to**: Ricardo Furst, Kyan Carrigan
-- **Status**: Not started
+- **Status**: Complete
 
 ### Extra Credit
 - **Responsibilities**: None attempted yet.
@@ -75,6 +77,7 @@ Group number: 12
 │   └── shell.h      # Shell state and command handler prototypes
 ├── src/
 │   ├── create.c     # Part 3 commands: mkdir, creat
+│   ├── delete.c     # Part 6 commands: rm, rmdir
 │   ├── directory.c  # Entry encode/decode, name conversion, iteration, lookup, adding and
 │   │                #   deleting entries (with their long-name entries)
 │   ├── fat32.c      # Mounting, BPB parsing, image I/O, FAT reads/writes, cluster allocation,
@@ -116,7 +119,7 @@ Then run the shell with the image path as its only argument:
 ./bin/filesys fat32.img
 ```
 
-### Commands implemented so far
+### Commands
 | Command | Description |
 | --- | --- |
 | `info` | Prints the root cluster, bytes per sector, sectors per cluster, total clusters in the data region, entries in one FAT, and image size in bytes. |
@@ -132,6 +135,8 @@ Then run the shell with the image path as its only argument:
 | `read [FILENAME] [SIZE]` | Prints up to `SIZE` bytes from the file's offset (stopping at end of file) and advances the offset. Errors if the file does not exist, is a directory, or is not open for reading. |
 | `write [FILENAME] "[STRING]"` | Writes `STRING` at the file's offset, extending the file (and allocating clusters) if it runs past the end, then advances the offset by the length of `STRING`. Errors if the file does not exist, is a directory, is not open for writing, or `STRING` is not in double quotes. |
 | `mv [SOURCE] [DEST]` | If `DEST` is an existing directory (or `..`), moves `SOURCE` into it; if `DEST` does not exist, renames `SOURCE` to `DEST`. Errors if `SOURCE` does not exist, `DEST` is a file, `SOURCE` is open (or is a directory with open files inside), or the name is already taken in the destination. |
+| `rm [FILENAME]` | Deletes a file in the working directory and frees its data. Errors if it does not exist, is a directory, or is open. |
+| `rmdir [DIRNAME]` | Removes an empty directory from the working directory. Errors if it does not exist, is not a directory, is not empty, or has open files. |
 
 Example session:
 ```
@@ -177,7 +182,7 @@ fat32.img/NEWDIR/> exit
 ```
 
 ## Bugs
-- No known bugs in Parts 1 through 5.
+- No known bugs in Parts 1 through 6.
 - Not tested: running out of space during `write`. In that case the chain extension is rolled
   back and an error is printed, but filling the 64 MB test image wasn't practical.
 
@@ -213,6 +218,9 @@ fat32.img/NEWDIR/> exit
 - `mv` writes the new entry before removing the old one, so a failure part-way never loses the
   file. The long-name entries in front of a moved or renamed entry are marked deleted, since
   they would no longer describe it (other OSes then show the 8.3 name).
+- `rm` and `rmdir` free the cluster chain before removing the entry. A removed entry is marked
+  `0x00` if nothing follows it in the directory and `0xE5` otherwise. File data is not
+  overwritten.
 - `mv DIR ..` moves into the parent directory; `mv X .` and `mv X ..` at the root are errors.
 - The `read` output is followed by a newline so the next prompt starts on its own line.
 - Each command validates its argument count and prints an error (leaving the image untouched)

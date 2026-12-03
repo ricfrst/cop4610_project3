@@ -33,4 +33,5 @@ int          open_table_parse_mode(const char *flag);
 open_file_t *open_table_find(open_table_t *table, long entry_offset);
 open_file_t *open_table_add(open_table_t *table);
 void         open_table_remove(open_file_t *file);
+bool         open_table_has_dir(const open_table_t *table, uint32_t dir_cluster);
 int          open_table_count(const open_table_t *table);

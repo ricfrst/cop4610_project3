@@ -317,10 +317,26 @@ static int dir_find_free_slot(const fat32_t *fs, uint32_t dir_cluster, long *slo
 }
 
 /*
+ * Picks the first byte for the slot being deleted, given an iterator that has
+ * just returned that slot: the end marker if nothing follows it in the
+ * directory, otherwise the free marker.
+ */
+static uint8_t deleted_marker(const fat32_t *fs, dir_iter_t it)
+{
+	uint8_t raw[DIR_ENTRY_SIZE];
+	int status = dir_iter_next_slot(fs, &it, raw);
+
+	if (status == 0 || (status == 1 && raw[0] == DIR_ENTRY_END))
+		return DIR_ENTRY_END;
+	return DIR_ENTRY_FREE;
+}
+
+/*
  * Marks the long-name entries that directly precede the short-name entry at
  * entry_offset as deleted, and, if include_entry is true, the short-name
- * entry itself. Long-name entries only describe the short-name entry after
- * them, so they must go whenever that entry is renamed, moved or removed.
+ * entry itself (see deleted_marker). Long-name entries only describe the
+ * short-name entry after them, so they must go whenever that entry is renamed,
+ * moved or removed.
  * Returns 0 on success, -1 if the entry is not in the directory or on error.
  */
 int dir_delete_entry(const fat32_t *fs, uint32_t dir_cluster, long entry_offset,
@@ -339,8 +355,10 @@ int dir_delete_entry(const fat32_t *fs, uint32_t dir_cluster, long entry_offset,
 				if (fat32_write(fs, lfn_offsets[i], &deleted, 1) != 0)
 					return -1;
 			}
-			if (include_entry)
-				return fat32_write(fs, entry_offset, &deleted, 1);
+			if (include_entry) {
+				uint8_t marker = deleted_marker(fs, it);
+				return fat32_write(fs, entry_offset, &marker, 1);
+			}
 			return 0;
 		}
 		if (raw[0] == DIR_ENTRY_END)

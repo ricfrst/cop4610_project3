@@ -48,3 +48,7 @@ void cmd_read(shell_t *sh, tokenlist *tokens);
 /* Part 5: update (update.c) */
 void cmd_write(shell_t *sh, tokenlist *tokens);
 void cmd_mv(shell_t *sh, tokenlist *tokens);
+
+/* Part 6: delete (delete.c) */
+void cmd_rm(shell_t *sh, tokenlist *tokens);
+void cmd_rmdir(shell_t *sh, tokenlist *tokens);
