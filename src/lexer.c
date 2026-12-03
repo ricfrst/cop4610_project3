@@ -61,16 +61,32 @@ void add_token(tokenlist *tokens, char *item)
 	tokens->size += 1;
 }
 
-/* Splits input on whitespace into a NULL-terminated token list. */
+/*
+ * Splits input on whitespace into a NULL-terminated token list. Text inside
+ * double quotes is kept in one token (quotes included), so a command like
+ * write FILE "hello world" yields three tokens.
+ */
 tokenlist *get_tokens(char *input)
 {
 	char *buf = (char *)malloc(strlen(input) + 1);
-	strcpy(buf, input);
 	tokenlist *tokens = new_tokenlist();
-	char *tok = strtok(buf, TOKEN_DELIMS);
-	while (tok != NULL) {
-		add_token(tokens, tok);
-		tok = strtok(NULL, TOKEN_DELIMS);
+	const char *p = input;
+
+	while (*p != '\0') {
+		size_t len = 0;
+		bool in_quotes = false;
+
+		while (*p != '\0' && strchr(TOKEN_DELIMS, *p) != NULL)
+			p++;
+		if (*p == '\0')
+			break;
+		while (*p != '\0' && (in_quotes || strchr(TOKEN_DELIMS, *p) == NULL)) {
+			if (*p == '"')
+				in_quotes = !in_quotes;
+			buf[len++] = *p++;
+		}
+		buf[len] = '\0';
+		add_token(tokens, buf);
 	}
 	free(buf);
 	return tokens;

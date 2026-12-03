@@ -321,18 +321,72 @@ int fat32_free_chain(const fat32_t *fs, uint32_t first_cluster)
 	return 0;
 }
 
+/*
+ * Makes sure the chain starting at *first_cluster has enough clusters to
+ * hold bytes bytes, allocating and linking new clusters as needed. If the
+ * chain is empty (*first_cluster is 0) a first cluster is allocated and
+ * stored in *first_cluster. On failure every newly allocated cluster is
+ * released and the chain is left as it was. Returns 0 on success.
+ */
+int fat32_ensure_chain(const fat32_t *fs, uint32_t *first_cluster, uint32_t bytes)
+{
+	uint32_t needed = (uint32_t)(((uint64_t)bytes + fs->bytes_per_cluster - 1) /
+				     fs->bytes_per_cluster);
+	uint32_t have = 0, old_last = 0, last, first_new = 0;
+
+	/* Count the clusters already in the chain and find its last one. */
+	for (uint32_t c = *first_cluster; fat32_is_valid_cluster(fs, c);
+	     c = fat32_next_cluster(fs, c)) {
+		old_last = c;
+		if (++have > fs->cluster_count)
+			return -1;      /* loop in the FAT */
+	}
+
+	/* Build the new clusters as their own chain, then attach it in one step. */
+	last = 0;
+	while (have < needed) {
+		uint32_t fresh;
+		bool ok = fat32_alloc_cluster(fs, &fresh) == 0;
+		if (ok && last != 0 && fat32_set_next_cluster(fs, last, fresh) != 0) {
+			fat32_free_chain(fs, fresh);
+			ok = false;
+		}
+		if (!ok) {
+			if (first_new != 0)
+				fat32_free_chain(fs, first_new);
+			return -1;
+		}
+		if (first_new == 0)
+			first_new = fresh;
+		last = fresh;
+		have++;
+	}
+	if (first_new == 0)
+		return 0;
+
+	if (old_last == 0) {
+		*first_cluster = first_new;
+	} else if (fat32_set_next_cluster(fs, old_last, first_new) != 0) {
+		fat32_free_chain(fs, first_new);
+		return -1;
+	}
+	return 0;
+}
+
 /* ---------- file data ---------- */
 
+/* Direction of a transfer done by transfer_data. */
+typedef enum { TRANSFER_READ, TRANSFER_WRITE } transfer_t;
+
 /*
- * Reads up to len bytes of the cluster chain starting at first_cluster,
- * beginning offset bytes into the chain. The caller is responsible for not
- * reading past the file's size. Returns the number of bytes read (which is
- * less than len if the chain ends early) or -1 on an I/O error.
+ * Copies len bytes between buf and the cluster chain starting at
+ * first_cluster, beginning offset bytes into the chain. Returns the number
+ * of bytes transferred (less than len if the chain ends early) or -1 on an
+ * I/O error or a loop in the FAT.
  */
-long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
-		     void *buf, size_t len)
+static long transfer_data(const fat32_t *fs, transfer_t dir, uint32_t first_cluster,
+			  uint32_t offset, uint8_t *buf, size_t len)
 {
-	uint8_t *out = buf;
 	uint32_t cluster = first_cluster;
 	uint32_t hops = 0;
 	size_t done = 0;
@@ -349,10 +403,16 @@ long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
 
 	while (done < len && fat32_is_valid_cluster(fs, cluster)) {
 		size_t chunk = fs->bytes_per_cluster - offset;
+		long pos = fat32_cluster_offset(fs, cluster) + offset;
+		int status;
+
 		if (chunk > len - done)
 			chunk = len - done;
-		if (fat32_read(fs, fat32_cluster_offset(fs, cluster) + offset,
-			       out + done, chunk) != 0)
+		if (dir == TRANSFER_READ)
+			status = fat32_read(fs, pos, buf + done, chunk);
+		else
+			status = fat32_write(fs, pos, buf + done, chunk);
+		if (status != 0)
 			return -1;
 		done += chunk;
 		offset = 0;
@@ -361,4 +421,26 @@ long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
 			return -1;
 	}
 	return (long)done;
+}
+
+/*
+ * Reads up to len bytes of the chain starting at first_cluster, beginning
+ * offset bytes in. The caller must not read past the file's size.
+ */
+long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
+		     void *buf, size_t len)
+{
+	return transfer_data(fs, TRANSFER_READ, first_cluster, offset, buf, len);
+}
+
+/*
+ * Writes len bytes into the chain starting at first_cluster, beginning
+ * offset bytes in. The chain must already be long enough (see
+ * fat32_ensure_chain); a short count is returned otherwise.
+ */
+long fat32_write_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
+		      const void *buf, size_t len)
+{
+	/* transfer_data only reads from buf when writing, so dropping const is safe. */
+	return transfer_data(fs, TRANSFER_WRITE, first_cluster, offset, (uint8_t *)buf, len);
 }

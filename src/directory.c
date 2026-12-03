@@ -135,6 +135,17 @@ static void fat_timestamp(uint16_t *date, uint16_t *time_of_day)
 	*time_of_day = (uint16_t)((t->tm_hour << 11) | (t->tm_min << 5) | (t->tm_sec / 2));
 }
 
+/* Sets the entry's last-write time and last-access date to now. */
+void dir_entry_touch(dir_entry_t *entry)
+{
+	uint16_t date, time_of_day;
+
+	fat_timestamp(&date, &time_of_day);
+	entry->DIR_WrtDate = date;
+	entry->DIR_WrtTime = time_of_day;
+	entry->DIR_LstAccDate = date;
+}
+
 /* Fills in a fresh entry with the given name, attributes and first cluster. */
 void dir_entry_init(dir_entry_t *entry, const uint8_t name[SHORT_NAME_LEN],
 		    uint8_t attr, uint32_t cluster)
@@ -303,6 +314,48 @@ static int dir_find_free_slot(const fat32_t *fs, uint32_t dir_cluster, long *slo
 	}
 	*slot_offset = fat32_cluster_offset(fs, new_cluster);
 	return 0;
+}
+
+/*
+ * Marks the long-name entries that directly precede the short-name entry at
+ * entry_offset as deleted, and, if include_entry is true, the short-name
+ * entry itself. Long-name entries only describe the short-name entry after
+ * them, so they must go whenever that entry is renamed, moved or removed.
+ * Returns 0 on success, -1 if the entry is not in the directory or on error.
+ */
+int dir_delete_entry(const fat32_t *fs, uint32_t dir_cluster, long entry_offset,
+		     bool include_entry)
+{
+	long lfn_offsets[MAX_LFN_ENTRIES];
+	int lfn_count = 0;
+	uint8_t raw[DIR_ENTRY_SIZE];
+	const uint8_t deleted = DIR_ENTRY_FREE;
+	dir_iter_t it;
+
+	dir_iter_init(&it, dir_cluster);
+	while (dir_iter_next_slot(fs, &it, raw) == 1) {
+		if (it.entry_offset == entry_offset) {
+			for (int i = 0; i < lfn_count; i++) {
+				if (fat32_write(fs, lfn_offsets[i], &deleted, 1) != 0)
+					return -1;
+			}
+			if (include_entry)
+				return fat32_write(fs, entry_offset, &deleted, 1);
+			return 0;
+		}
+		if (raw[0] == DIR_ENTRY_END)
+			break;
+
+		/* Remember the run of long-name entries leading up to this slot. */
+		if (raw[0] != DIR_ENTRY_FREE && (raw[11] & ATTR_LONG_NAME) == ATTR_LONG_NAME) {
+			if (lfn_count == MAX_LFN_ENTRIES)
+				lfn_count = 0;  /* malformed run; keep only the newest */
+			lfn_offsets[lfn_count++] = it.entry_offset;
+		} else {
+			lfn_count = 0;
+		}
+	}
+	return -1;
 }
 
 /*

@@ -27,27 +27,11 @@ static const command_t COMMANDS[] = {
 	{ "lsof",  cmd_lsof },
 	{ "lseek", cmd_lseek },
 	{ "read",  cmd_read },
+	{ "write", cmd_write },
+	{ "mv",    cmd_mv },
 };
 
 #define NUM_COMMANDS (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
-
-bool check_arg_count(const tokenlist *tokens, size_t expected_args, const char *usage)
-{
-	if (tokens->size - 1 != expected_args) {
-		printf("Error: wrong number of arguments. Usage: %s\n", usage);
-		return false;
-	}
-	return true;
-}
-
-/*
- * Looks up name in the working directory. Returns 1 if found, 0 if not
- * found, -1 for an invalid name or an I/O error (see dir_find).
- */
-int find_in_cwd(shell_t *sh, const char *name, dir_entry_t *entry, long *entry_offset)
-{
-	return dir_find(&sh->fs, sh->cwd_cluster, name, entry, entry_offset);
-}
 
 /* Prints the prompt in the form [NAME_OF_IMAGE]/[PATH_IN_IMAGE]/> */
 static void print_prompt(const shell_t *sh)

@@ -19,9 +19,12 @@ typedef struct {
 	bool         running;
 } shell_t;
 
-/* Helpers shared by commands (main.c) */
+/* Helpers shared by commands (helpers.c) */
 bool check_arg_count(const tokenlist *tokens, size_t expected_args, const char *usage);
 int  find_in_cwd(shell_t *sh, const char *name, dir_entry_t *entry, long *entry_offset);
+bool lookup_file(shell_t *sh, const char *name, dir_entry_t *entry, long *entry_offset);
+open_file_t *lookup_open_file(shell_t *sh, const char *name, dir_entry_t *entry,
+			      long *entry_offset);
 
 /* Part 1: mounting (mount.c) */
 void cmd_info(shell_t *sh, tokenlist *tokens);
@@ -41,3 +44,7 @@ void cmd_close(shell_t *sh, tokenlist *tokens);
 void cmd_lsof(shell_t *sh, tokenlist *tokens);
 void cmd_lseek(shell_t *sh, tokenlist *tokens);
 void cmd_read(shell_t *sh, tokenlist *tokens);
+
+/* Part 5: update (update.c) */
+void cmd_write(shell_t *sh, tokenlist *tokens);
+void cmd_mv(shell_t *sh, tokenlist *tokens);

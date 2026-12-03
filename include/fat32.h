@@ -124,6 +124,10 @@ uint32_t fat32_resolve_dir_cluster(const fat32_t *fs, uint32_t cluster);
 int fat32_alloc_cluster(const fat32_t *fs, uint32_t *cluster);
 int fat32_free_chain(const fat32_t *fs, uint32_t first_cluster);
 
+int fat32_ensure_chain(const fat32_t *fs, uint32_t *first_cluster, uint32_t bytes);
+
 /* File data */
 long fat32_read_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
 		     void *buf, size_t len);
+long fat32_write_data(const fat32_t *fs, uint32_t first_cluster, uint32_t offset,
+		      const void *buf, size_t len);

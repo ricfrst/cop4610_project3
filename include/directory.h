@@ -9,6 +9,7 @@
 #define DIR_ENTRY_SIZE     32
 #define SHORT_NAME_LEN     11   /* 8 name bytes + 3 extension bytes */
 #define DISPLAY_NAME_LEN   13   /* "NAME.EXT" + NUL */
+#define MAX_LFN_ENTRIES    20   /* long-name entries for a 255-character name */
 
 /* Directory entry attribute bits (FAT32 spec section 6). */
 #define ATTR_READ_ONLY 0x01
@@ -56,6 +57,7 @@ void     dir_entry_display_name(const dir_entry_t *entry, char out[DISPLAY_NAME_
 bool     name_to_short_name(const char *name, uint8_t out[SHORT_NAME_LEN]);
 void     dir_entry_init(dir_entry_t *entry, const uint8_t name[SHORT_NAME_LEN],
 			uint8_t attr, uint32_t cluster);
+void     dir_entry_touch(dir_entry_t *entry);
 
 /* Reading entries */
 int  dir_read_entry(const fat32_t *fs, long offset, dir_entry_t *entry);
@@ -68,3 +70,5 @@ int  dir_find(const fat32_t *fs, uint32_t dir_cluster, const char *name,
 int dir_write_entry(const fat32_t *fs, long offset, const dir_entry_t *entry);
 int dir_add_entry(const fat32_t *fs, uint32_t dir_cluster, const dir_entry_t *entry,
 		  long *entry_offset);
+int dir_delete_entry(const fat32_t *fs, uint32_t dir_cluster, long entry_offset,
+		     bool include_entry);

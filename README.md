@@ -1,8 +1,9 @@
 # FAT32 File System Utility
 
 A user-space, shell-like utility written in C that mounts a FAT32 file system image and lets
-the user inspect, navigate, create and read files in it without corrupting it. The image path is passed as the first
-command-line argument, and the shell prompt shows the image name and the current path inside it:
+the user inspect, navigate, create, read, write and move files in it without corrupting it.
+The image path is passed as the first command-line argument, and the shell prompt shows the
+image name and the current path inside it:
 
 ```
 fat32.img/BLUE/BLUE1/>
@@ -46,9 +47,13 @@ Group number: 12
 - **Status**: Complete
 
 ### Part 5: Update
-- **Responsibilities**: `write` and `mv`.
+- **Responsibilities**: Tokenize quoted strings, grow a file's cluster chain on demand (rolling
+  back if the image is full), write data across cluster boundaries and update the file's size
+  and timestamps, and implement `write`. Rename entries or move them between directories
+  (updating a moved directory's `..` entry and removing stale long-name entries), and
+  implement `mv`.
 - **Assigned to**: Ricardo Furst, Kyan Carrigan
-- **Status**: Not started
+- **Status**: Complete
 
 ### Part 6: Delete
 - **Responsibilities**: `rm` and `rmdir`.
@@ -70,15 +75,18 @@ Group number: 12
 │   └── shell.h      # Shell state and command handler prototypes
 ├── src/
 │   ├── create.c     # Part 3 commands: mkdir, creat
-│   ├── directory.c  # Entry encode/decode, name conversion, iteration, lookup, adding entries
+│   ├── directory.c  # Entry encode/decode, name conversion, iteration, lookup, adding and
+│   │                #   deleting entries (with their long-name entries)
 │   ├── fat32.c      # Mounting, BPB parsing, image I/O, FAT reads/writes, cluster allocation,
-│   │                #   reading file data along a cluster chain
-│   ├── lexer.c      # Input reading / tokenizing (starter code, demo main removed)
+│   │                #   growing chains, reading/writing file data along a cluster chain
+│   ├── helpers.c    # Shared argument checks and file lookups used by several commands
+│   ├── lexer.c      # Input reading / tokenizing (starter code; keeps "quoted text" together)
 │   ├── main.c       # Entry point: mounts the image, prompt loop, command dispatch
 │   ├── mount.c      # Part 1 commands: info, exit
 │   ├── navigate.c   # Part 2 commands: cd, ls
 │   ├── open_files.c # Open-file table: add, find, remove, mode parsing
-│   └── read.c       # Part 4 commands: open, close, lsof, lseek, read
+│   ├── read.c       # Part 4 commands: open, close, lsof, lseek, read
+│   └── update.c     # Part 5 commands: write, mv
 ├── .gitignore
 ├── Makefile
 └── README.md
@@ -122,6 +130,8 @@ Then run the shell with the image path as its only argument:
 | `lsof` | Lists the index, name, mode, offset and path of every open file, or says none are open. |
 | `lseek [FILENAME] [OFFSET]` | Sets an open file's offset. Errors if the file is not open, does not exist, or `OFFSET` is past the end of the file. |
 | `read [FILENAME] [SIZE]` | Prints up to `SIZE` bytes from the file's offset (stopping at end of file) and advances the offset. Errors if the file does not exist, is a directory, or is not open for reading. |
+| `write [FILENAME] "[STRING]"` | Writes `STRING` at the file's offset, extending the file (and allocating clusters) if it runs past the end, then advances the offset by the length of `STRING`. Errors if the file does not exist, is a directory, is not open for writing, or `STRING` is not in double quotes. |
+| `mv [SOURCE] [DEST]` | If `DEST` is an existing directory (or `..`), moves `SOURCE` into it; if `DEST` does not exist, renames `SOURCE` to `DEST`. Errors if `SOURCE` does not exist, `DEST` is a file, `SOURCE` is open (or is a directory with open files inside), or the name is already taken in the destination. |
 
 Example session:
 ```
@@ -150,11 +160,26 @@ fat32.img/> lsof
 INDEX  NAME         MODE  OFFSET     PATH
 0      HELLO        -r    8          /
 fat32.img/> close HELLO
-fat32.img/> exit
+fat32.img/> open NEWFILE -rw
+fat32.img/> write NEWFILE "hello world"
+fat32.img/> lseek NEWFILE 0
+fat32.img/> read NEWFILE 100
+hello world
+fat32.img/> close NEWFILE
+fat32.img/> mv NEWFILE GREETING
+fat32.img/> mv GREETING NEWDIR
+fat32.img/> cd NEWDIR
+fat32.img/NEWDIR/> ls
+.
+..
+GREETING
+fat32.img/NEWDIR/> exit
 ```
 
 ## Bugs
-- No known bugs in Parts 1 through 4.
+- No known bugs in Parts 1 through 5.
+- Not tested: running out of space during `write`. In that case the chain extension is rolled
+  back and an error is printed, but filling the 64 MB test image wasn't practical.
 
 ## Extra Credit
 - None attempted yet.
@@ -181,6 +206,14 @@ fat32.img/> exit
 - Open files are identified by the location of their directory entry, so two files with the
   same name in different directories can both be open. `close`, `lseek` and `read` only act on
   files in the current working directory, as the spec requires.
+- `write` takes `STRING` exactly as typed between the quotes (spaces included) and does not
+  add a newline. `write FILE ""` is accepted and writes nothing.
+- `write` allocates every cluster it needs before writing any data, so a write that does not
+  fit leaves the file unchanged.
+- `mv` writes the new entry before removing the old one, so a failure part-way never loses the
+  file. The long-name entries in front of a moved or renamed entry are marked deleted, since
+  they would no longer describe it (other OSes then show the 8.3 name).
+- `mv DIR ..` moves into the parent directory; `mv X .` and `mv X ..` at the root are errors.
 - The `read` output is followed by a newline so the next prompt starts on its own line.
 - Each command validates its argument count and prints an error (leaving the image untouched)
   when the count is wrong.
