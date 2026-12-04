@@ -188,8 +188,12 @@ static bool check_move_source(shell_t *sh, const char *name, dir_entry_t *entry,
 
 	char display[DISPLAY_NAME_LEN];
 	dir_entry_display_name(entry, display);
-	if (strlen(sh->cwd_path) + 1 + strlen(display) < sizeof(path)) {
-		sprintf(path, "%s/%s", sh->cwd_path, display);
+	size_t cwd_len = strlen(sh->cwd_path);
+	if (cwd_len + 1 + strlen(display) < sizeof(path)) {
+		/* Build "<cwd>/<name>" piece by piece; the check above guarantees it fits. */
+		memcpy(path, sh->cwd_path, cwd_len);
+		path[cwd_len] = '/';
+		strcpy(path + cwd_len + 1, display);
 		if (has_open_files_under(sh, path)) {
 			printf("Error: directory '%s' contains open files; close them first\n",
 			       name);
